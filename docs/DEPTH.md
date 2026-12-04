@@ -13,8 +13,8 @@
 | M2 | 开课目录增量发布 | 隔离缺学时或教室的排课草稿，支持乐观锁发布与回滚。 | `src/nighttutor/curriculum_store/contracts.py`, `src/nighttutor/curriculum_store/term_editions.py`, `src/nighttutor/curriculum_store/service.py` | `tests/test_curriculum_store.py` |
 | M3 | 满班与停开拦截校验 | 按半开报名截止窗与停开通知硬过滤不可选实训课。 | `src/nighttutor/seat_cutoff_gate/contracts.py`, `src/nighttutor/seat_cutoff_gate/enroll_fence.py`, `src/nighttutor/seat_cutoff_gate/service.py` | `tests/test_seat_cutoff_gate.py` |
 | M4 | 工种与校区双路召回 | 在可报课程上融合工种倒排与通勤校区匹配并做 IPS 纠偏。 | `src/nighttutor/class_recall/contracts.py`, `src/nighttutor/class_recall/track_recall.py`, `src/nighttutor/class_recall/service.py` | `tests/test_class_recall.py` |
-| M5 | 退选负反馈指数衰减 | 按双时点接入退选与差评事件，计算半衰期降权并防未来穿越。 | `src/nighttutor/feedback_decay/contracts.py`, `src/nighttutor/feedback_decay/dropoff_model.py`, `src/nighttutor/feedback_decay/service.py` | `tests/test_feedback_decay.py` |
-| M6 | 冷启保护与降权重排 | 在实时降权高退选课的同时为新开课保留最大余额冷启配额。 | `src/nighttutor/coldstart_reranker/contracts.py`, `src/nighttutor/coldstart_reranker/explore_quota.py`, `src/nighttutor/coldstart_reranker/service.py` | `tests/test_coldstart_reranker.py` |
+| M5 | 退选负反馈指数衰减 | 按双时点接入退选与差评事件，逐笔累加历史退选并按记录年龄指数衰减，累计风险向目录基线回落并防未来穿越。 | `src/nighttutor/feedback_decay/contracts.py`, `src/nighttutor/feedback_decay/dropoff_model.py`, `src/nighttutor/feedback_decay/service.py` | `tests/test_feedback_decay.py` |
+| M6 | 冷启保护与降权重排 | 在实时降权高退选课的同时为新开课保留最大余额冷启配额；排序消费 M5 重算的累计风险（基线 + 衰减后多笔退选），发布新基线或补录晚到退选后重排。 | `src/nighttutor/coldstart_reranker/contracts.py`, `src/nighttutor/coldstart_reranker/explore_quota.py`, `src/nighttutor/coldstart_reranker/service.py` | `tests/test_coldstart_reranker.py` |
 | M7 | 课表回执与反馈追溯 | 签发绑定负反馈水位与开课世代的推荐回执并校验过期。 | `src/nighttutor/enrollment_receipt/contracts.py`, `src/nighttutor/enrollment_receipt/slate_audit.py`, `src/nighttutor/enrollment_receipt/service.py` | `tests/test_enrollment_receipt.py` |
 
 ## 深度陷阱登记表
@@ -32,3 +32,7 @@
 | TRAP-50 | 监测实验分组流量配比偏斜（SRM）及异常失败率，超阈值立即触发护栏告警与熔断 | `src/nighttutor/feedback_decay/dropoff_model.py` | `tests/test_feedback_decay.py::TestNightCourseTelemetry::test_srm_guardrail_breach_detection` |
 | TRAP-53 | 上游词典、目录、禁售或遥测任一变更均推进对应世代位并向回执与审计模块实时传播 | `src/nighttutor/enrollment_receipt/service.py` | `tests/test_enrollment_receipt.py::TestNightCourseAudit::test_edition_vector_propagation` |
 | TRAP-54 | 脏查询、空白字符或过期凭据进入请求链时优雅退化并返回清晰可观测状态，不崩溃 | `src/nighttutor/course_intent/service.py` | `tests/test_course_intent.py::TestNightCourseLexicon::test_dirty_query_graceful_degradation` |
+| TRAP-55 | 同一门课的多笔历史退选必须逐笔累加计入风险，不能只取最新一条读数覆盖 | `src/nighttutor/feedback_decay/dropoff_model.py`, `src/nighttutor/coldstart_reranker/explore_quota.py` | `tests/test_feedback_decay.py::TestNightCourseTelemetry::test_multiple_dropoffs_accumulate_into_risk` |
+| TRAP-56 | 退选记录变旧时风险应平滑向目录基线回落（基线 + 衰减后求和），不得衰减到 0，也不得让老课仅凭时间反超无退选记录的新课 | `src/nighttutor/feedback_decay/dropoff_model.py`, `src/nighttutor/coldstart_reranker/explore_quota.py` | `tests/test_feedback_decay.py::TestNightCourseTelemetry::test_stale_dropoffs_do_not_beat_clean_new_course_by_time_alone` |
+| TRAP-57 | 补录晚到退选按到达时刻生效（再到到达前不泄漏），到达后按采样年龄衰减计入并推进遥测世代使旧回执失效 | `src/nighttutor/feedback_decay/dropoff_model.py`, `src/nighttutor/feedback_decay/service.py` | `tests/test_end_to_end.py::TestNightCourseEndToEnd::test_backfilled_dropoffs_invalidate_receipt_and_reorder_slate` |
+| TRAP-58 | 发布新目录基线后按新基线重算风险并让旧回执失效，新课表按重算风险排序 | `src/nighttutor/curriculum_store/service.py`, `src/nighttutor/pipeline.py` | `tests/test_end_to_end.py::TestNightCourseEndToEnd::test_publish_new_baseline_recomputes_risk_and_stales_old_receipt` |

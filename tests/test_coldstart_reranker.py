@@ -85,6 +85,48 @@ class TestNightCourseRanker(unittest.TestCase):
         self.assertLessEqual(len(plan.ngt_entries), 2)
         self.assertTrue(all(0.0 <= e.ngt_prob <= 1.0 for e in plan.ngt_entries))
 
+    def _rank_at(self, at: str, limit: int = 5):
+        items = self.cat.list_ngt_items()
+        parsed = self.lex.parse_ngt_request("电工晚班实操 考证", at)
+        vis = self.rest.evaluate_ngt_items(items, at, None)
+        rec = self.recall.retrieve_ngt_candidates(parsed, items, vis, "")
+        bundle = self.tel.resolve_ngt_bundle(items, at)
+        return self.svc.rank_ngt_candidates(rec, items, bundle, limit, "subj-01", "layer_primary", at)
+
+    def test_multiple_historical_dropoffs_demote_course(self) -> None:
+        """多笔历史退选计入排序风险，老课被实时降权到干净新开课之后。"""
+        clean_plan = self._rank_at("2026-12-02T10:00:00Z")
+        clean_score = next(e for e in clean_plan.ngt_entries if e.course_id == "NGT-1605").ngt_score
+        for ngt_day in ("2026-11-20T08:00:00Z", "2026-11-22T08:00:00Z", "2026-11-24T08:00:00Z"):
+            self.tel.ingest_ngt_point(
+                {"item_id": "NGT-1605", "value": 0.5, "unit": "ratio", "sampled_at": ngt_day, "ingested_at": ngt_day},
+                ngt_day,
+            )
+        demoted = self._rank_at("2026-12-02T10:00:00Z")
+        demoted_ids = [e.course_id for e in demoted.ngt_entries]
+        entry = next(e for e in demoted.ngt_entries if e.course_id == "NGT-1605")
+        clean_new = next(e for e in demoted.ngt_entries if e.course_id == "NGT-1603")
+        self.assertLess(entry.ngt_score, clean_score)  # 更低的最终得分
+        self.assertLess(demoted_ids.index("NGT-1605"), demoted_ids.index("NGT-1601"))
+        self.assertGreater(demoted_ids.index("NGT-1605"), demoted_ids.index("NGT-1603"))  # 排到干净新课之后
+        self.assertLess(entry.ngt_score, clean_new.ngt_score)
+        self.assertEqual(entry.ngt_sig_events, 3)
+        self.assertGreater(entry.ngt_sig_val, entry.ngt_sig_base)
+
+    def test_stale_dropoffs_leave_baseline_risk(self) -> None:
+        """记录变旧时风险向目录基线回落，老课不因时间流逝就反超干净新课。"""
+        for ngt_day in ("2026-11-20T08:00:00Z", "2026-11-22T08:00:00Z", "2026-11-24T08:00:00Z"):
+            self.tel.ingest_ngt_point(
+                {"item_id": "NGT-1605", "value": 0.5, "unit": "ratio", "sampled_at": ngt_day, "ingested_at": ngt_day},
+                ngt_day,
+            )
+        near = next(e for e in self._rank_at("2026-11-25T09:00:00Z").ngt_entries if e.course_id == "NGT-1605")
+        far = next(e for e in self._rank_at("2026-12-10T09:00:00Z").ngt_entries if e.course_id == "NGT-1605")
+        clean = next(e for e in self._rank_at("2026-12-10T09:00:00Z").ngt_entries if e.course_id == "NGT-1603")
+        self.assertLess(far.ngt_sig_val, near.ngt_sig_val)
+        self.assertGreater(far.ngt_sig_val, far.ngt_sig_base)
+        self.assertGreater(far.ngt_sig_val, clean.ngt_sig_val)
+
 
 if __name__ == "__main__":
     unittest.main()

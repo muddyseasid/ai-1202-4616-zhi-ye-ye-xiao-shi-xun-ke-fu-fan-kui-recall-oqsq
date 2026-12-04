@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Sequence
 from nighttutor.curriculum_store.contracts import NightCourseCatalogItem
 from nighttutor.feedback_decay.contracts import NightCourseSignalBundle, NightCourseTelemetryPoint
 from nighttutor.feedback_decay.dropoff_model import (
+    NGT_DROPOFF_HALF_LIFE_H,
     ngt_compute_srm_guardrail,
     ngt_convert_to_canonical_unit,
     ngt_resolve_point_in_time_signals,
@@ -87,11 +88,18 @@ class NightCourseTelemetryService:
 
     def resolve_ngt_bundle(self, class_items: Sequence[NightCourseCatalogItem], ngt_at: str) -> NightCourseSignalBundle:
         ngt_readings = self.list_ngt_points()
-        ngt_res = ngt_resolve_point_in_time_signals(class_items, ngt_readings, ngt_at)
+        ngt_res, ngt_events, ngt_excluded_n, ngt_late_n, ngt_backfill_n = ngt_resolve_point_in_time_signals(
+            class_items, ngt_readings, ngt_at, NGT_DROPOFF_HALF_LIFE_H
+        )
         ngt_grd = ngt_compute_srm_guardrail(ngt_readings, ngt_at)
         return NightCourseSignalBundle(
             ngt_tel_gen=self.current_ngt_tel_gen(),
             ngt_active_schema=self.active_ngt_schema(),
             ngt_signals=ngt_res,
             ngt_guardrail=ngt_grd,
+            ngt_events=tuple(ngt_events),
+            ngt_excluded_n=ngt_excluded_n,
+            ngt_late_n=ngt_late_n,
+            ngt_half_life_h=NGT_DROPOFF_HALF_LIFE_H,
+            ngt_backfill_n=ngt_backfill_n,
         )

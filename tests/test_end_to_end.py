@@ -150,6 +150,86 @@ class TestNightCourseEndToEnd(unittest.TestCase):
         dirty_out = json.loads(buf2.getvalue())
         self.assertGreaterEqual(len(dirty_out["stage_isolation"]["rejected"]), 1)
 
+    def test_backfilled_dropoffs_invalidate_receipt_and_reorder_slate(self) -> None:
+        """补录晚到退选推进遥测世代：旧课表回执失效，新查询按重算风险重排。"""
+        st, qr = self._http("POST", "/api/v1/courses", {"text": "电工晚班实操 考证", "at": "2026-12-02T10:00:00Z", "zone": ""})
+        self.assertEqual(st, 200)
+        rid = qr["receipt"]["receipt_id"]
+        tel_gen = qr["telemetry"]["telemetry_generation"]
+
+        # 补录两笔早于评估时刻采样、但评估时尚未到达的历史退选（记录到达于 10:05）。
+        for ngt_day, ngt_arr in (
+            ("2026-11-20T08:00:00Z", "2026-12-02T10:05:00Z"),
+            ("2026-11-24T08:00:00Z", "2026-12-02T10:06:00Z"),
+        ):
+            resp = self._http(
+                "POST",
+                "/api/v1/telemetry",
+                {
+                    "item_id": "NGT-1605",
+                    "value": 0.5,
+                    "unit": "ratio",
+                    "sampled_at": ngt_day,
+                    "ingested_at": ngt_arr,
+                    "at": ngt_arr,
+                },
+            )
+            self.assertEqual(resp[0], 200)
+        self.assertEqual(resp[1]["telemetry_generation"], tel_gen + 2)
+
+        st_bad, fb = self._http("POST", f"/api/v1/receipts/{rid}/feedback", {"note": "补录后应失效", "at": "2026-12-02T11:00:00Z"})
+        self.assertEqual(st_bad, 409)
+        self.assertEqual(fb["check"]["mismatched_slots"], ["telemetry"])
+
+        st_new, qr2 = self._http("POST", "/api/v1/courses", {"text": "电工晚班实操 考证", "at": "2026-12-02T11:00:00Z", "zone": ""})
+        self.assertEqual(st_new, 200)
+        sig = qr2["telemetry"]["signals"]["NGT-1605"]
+        self.assertGreaterEqual(sig["event_count"], 2)
+        self.assertGreater(sig["risk_value"], sig["baseline_value"])
+        # 新回执绑定重算后的遥测世代，可正常提交反馈。
+        st_ok, ok = self._http("POST", f"/api/v1/receipts/{qr2['receipt']['receipt_id']}/feedback", {"note": "ok", "at": "2026-12-02T11:01:00Z"})
+        self.assertEqual(st_ok, 200)
+        self.assertTrue(ok["accepted"])
+
+    def test_publish_new_baseline_recomputes_risk_and_stales_old_receipt(self) -> None:
+        """发布新目录基线重算风险：旧回执失效，新课表按新基线排序。"""
+        st, qr = self._http("POST", "/api/v1/courses", {"text": "电工晚班实操 考证", "at": "2026-12-02T10:00:00Z", "zone": ""})
+        self.assertEqual(st, 200)
+        rid = qr["receipt"]["receipt_id"]
+        old_base = {e["course_id"]: e["signal"]["baseline_value"] for e in qr["course_slate"]}
+
+        rows = [
+            {
+                "item_id": "NGT-1603",
+                "title": "低压电工接线与仪表实训晚班 工业园PLC班",
+                "zone": "自动控制",
+                "code": "ELC-PLC-03",
+                "tags": ["低压电工接线与仪表实训晚班", "PLC", "新开课"],
+                "base_metric": 0.35,  # 新基线大幅上调该课退选基线
+                "base_score": 0.62,
+                "exposure_pos": 3,
+                "is_new": True,
+                "window_start": "2026-01-01T00:00:00Z",
+                "window_end": "2027-06-01T00:00:00Z",
+            }
+        ]
+        self.assertEqual(self._http("POST", "/api/v1/catalog/stage", {"batch_id": "baseline-b", "rows": rows, "at": "2026-12-02T11:00:00Z"})[0], 200)
+        self.assertEqual(
+            self._http("POST", "/api/v1/catalog/publish", {"batch_id": "baseline-b", "expected_generation": 1, "at": "2026-12-02T11:01:00Z"})[0],
+            200,
+        )
+
+        st_bad, fb = self._http("POST", f"/api/v1/receipts/{rid}/feedback", {"note": "基线变更", "at": "2026-12-02T11:02:00Z"})
+        self.assertEqual(st_bad, 409)
+        self.assertIn("catalog", fb["check"]["mismatched_slots"])
+
+        st_new, qr2 = self._http("POST", "/api/v1/courses", {"text": "电工晚班实操 考证", "at": "2026-12-02T11:02:00Z", "zone": ""})
+        self.assertEqual(st_new, 200)
+        new_entry = next(e for e in qr2["course_slate"] if e["course_id"] == "NGT-1603")
+        self.assertAlmostEqual(new_entry["signal"]["baseline_value"], 0.35, places=6)
+        self.assertNotAlmostEqual(old_base["NGT-1603"], new_entry["signal"]["baseline_value"], places=6)
+        self.assertEqual(qr2["receipt"]["editions"]["catalog"], 2)
+
     def test_archetype_specific_flow(self) -> None:
         if "feedback" == "experiment":
             late_q = dict({'text': '电工晚班实操 考证', 'at': '2026-12-02T10:00:00Z', 'zone': ''})

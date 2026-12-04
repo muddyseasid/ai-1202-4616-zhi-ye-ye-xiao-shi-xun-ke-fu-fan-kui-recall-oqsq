@@ -52,7 +52,10 @@ def ngt_select_entries(
         class_item = ngt_imap[ngt_hit.course_id]
         ngt_sig = ngt_smap[ngt_hit.course_id]
         ngt_lg = (ngt_hit.ngt_rrf * 32.0) + (class_item.ngt_base_score * 1.4)
-        ngt_lg -= ngt_sig.ngt_canon_val * ngt_sig.ngt_decay * 1.8
+        # 排序直接使用重算出的累计风险：目录基线 + 逐笔退选按年龄衰减求和。
+        # 记录变旧时风险向基线回落（而非衰减到 0），因此整改后仍留有历史退选
+        # 的老课不会仅凭时间反超没有退选记录的新课。
+        ngt_lg -= ngt_sig.ngt_risk_val * 1.8
         if class_item.course_is_new:
             ngt_lg += 0.35
         ngt_sc.append((ngt_lg, class_item, ngt_hit, ngt_sig))
@@ -85,8 +88,11 @@ def ngt_select_entries(
                     skill_track=class_item.skill_track,
                     ngt_score=ngt_lg,
                     ngt_prob=ngt_pr,
-                    ngt_sig_val=ngt_sig.ngt_canon_val,
+                    ngt_sig_val=ngt_sig.ngt_risk_val,
                     ngt_sig_src=ngt_sig.ngt_src_kind,
+                    ngt_sig_base=ngt_sig.ngt_baseline_val,
+                    ngt_sig_events=ngt_sig.ngt_event_n,
+                    ngt_sig_retained=ngt_sig.ngt_retained_ratio,
                     ngt_fb_reason=ngt_sig.ngt_fb_reason,
                     ngt_dec_reason="NGT_COLDSTART_QUOTA" if ("feedback" == "feedback" and class_item.course_is_new) else "NGT_DIVERSITY_QUOTA",
                     ngt_ood=(ngt_hit.ngt_rrf < ngt_ood_th),
@@ -104,8 +110,11 @@ def ngt_select_entries(
                     skill_track=class_item.skill_track,
                     ngt_score=ngt_lg,
                     ngt_prob=ngt_pr,
-                    ngt_sig_val=ngt_sig.ngt_canon_val,
+                    ngt_sig_val=ngt_sig.ngt_risk_val,
                     ngt_sig_src=ngt_sig.ngt_src_kind,
+                    ngt_sig_base=ngt_sig.ngt_baseline_val,
+                    ngt_sig_events=ngt_sig.ngt_event_n,
+                    ngt_sig_retained=ngt_sig.ngt_retained_ratio,
                     ngt_fb_reason=ngt_sig.ngt_fb_reason,
                     ngt_dec_reason="NGT_OVERFLOW_RANKED",
                     ngt_ood=(ngt_hit.ngt_rrf < ngt_ood_th),
